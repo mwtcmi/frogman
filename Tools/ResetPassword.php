@@ -4,7 +4,7 @@ require_once __DIR__ . '/AbstractTool.php';
 
 class ResetPassword extends AbstractTool {
 	public function name() { return 'fm_reset_password'; }
-	public function description() { return 'Reset password for an admin user. Params: username (required), password (optional, auto-generates if omitted). Requires confirm:true.'; }
+	public function description() { return 'Reset the password for a User Manager user, and for the matching FreePBX admin login if one exists. Reports which records changed. Params: username (required), password (optional, auto-generates if omitted). Requires confirm:true.'; }
 	public function validate($params) {
 		if (empty($params['username'])) return 'Parameter "username" is required';
 		if (!empty($params['password'])) {
@@ -41,18 +41,80 @@ class ResetPassword extends AbstractTool {
 			$password = $params['password'];
 		}
 
+		$safeUser = $this->chatSafe($username);
+		$ampUser = $this->findAmpUser($username);
+
 		if (!$confirm) {
 			$pwDisplay = empty($params['password']) ? 'auto-generated' : 'user-provided';
-			return ['dry_run' => true, 'message' => "Would reset password for `{$username}`. Password: {$pwDisplay}."];
+			$targets = $ampUser ? 'User Manager and the FreePBX admin login' : 'User Manager';
+			return ['dry_run' => true, 'message' => "Would reset password for `{$safeUser}` in {$targets}. Password: {$pwDisplay}."];
 		}
 
-		$this->freepbx->Userman->updateUser($user['id'], $username, $username, $password);
+		// Userman signature (17.x):
+		//   updateUser($uid, $prevUsername, $username, $default='none',
+		//              $description=null, $extraData=[], $password=null, $nodisplay=false)
+		// The password is the 7th argument. Before GHSA-pr6m-hqph-5f99 it was passed
+		// 4th, which left the password unchanged and wrote it in plaintext into
+		// default_extension. Pass the user's existing default extension and
+		// description through unchanged (the directory driver overwrites both on
+		// every call), and [] for extraData so updateUserData() is a no-op.
+		$default = (isset($user['default_extension']) && $user['default_extension'] !== '') ? $user['default_extension'] : 'none';
+		$description = $user['description'] ?? null;
+		$res = $this->freepbx->Userman->updateUser($user['id'], $username, $username, $default, $description, [], $password);
+		if (!is_array($res) || empty($res['status'])) {
+			$why = is_array($res) && !empty($res['message']) ? $res['message'] : 'no status returned';
+			$why = trim(preg_replace('/\s+/', ' ', strip_tags(str_replace('</li>', '; ', $why))), ' ;');
+			throw new \Exception("Password NOT changed for `{$safeUser}`. User Manager refused the update: " . $this->chatSafe($why));
+		}
+		// Don't trust the status alone: prove the new password now authenticates.
+		if (!$this->freepbx->Userman->checkCredentials($username, $password)) {
+			throw new \Exception("Password NOT changed for `{$safeUser}`. User Manager reported success but the new password does not authenticate. The old password may still work.");
+		}
+		$changed = ['User Manager'];
 
-		return [
+		// GUI admin login record. Core->addAMPUser() is a REPLACE INTO, so every
+		// column is re-supplied from the existing row; only the password changes.
+		$warning = null;
+		if ($ampUser) {
+			$sections = ($ampUser['sections'] ?? '') === '' ? [] : explode(';', $ampUser['sections']);
+			$this->freepbx->Core->addAMPUser(
+				$ampUser['username'], $password,
+				$ampUser['extension_low'] ?? '', $ampUser['extension_high'] ?? '',
+				$ampUser['deptname'] ?? '', $sections,
+				false, $ampUser['email'] ?? ''
+			);
+			$after = $this->findAmpUser($username);
+			if ($after && isset($after['password_sha1']) && hash_equals((string)$after['password_sha1'], sha1($password))) {
+				$changed[] = 'FreePBX admin login';
+			} else {
+				$warning = "The FreePBX admin login record for `{$safeUser}` was NOT updated. If this system uses database authentication for the admin GUI, the old admin password still works there.";
+			}
+		}
+
+		$msg = "Password reset for `{$safeUser}`. Changed: " . implode(', ', $changed) . '.';
+		if ($warning) $msg .= ' Warning: ' . $warning;
+
+		$out = [
 			'dry_run' => false,
-			'message' => "Password reset for `{$username}`.",
+			'message' => $msg,
 			'username' => $username,
+			'changed' => $changed,
 			'password' => $password,
 		];
+		if ($warning) $out['warning'] = $warning;
+		return $out;
+	}
+
+	/** Existing ampusers row for this username, via Core BMO (read-only). */
+	private function findAmpUser($username) {
+		$rows = $this->freepbx->Core->listAMPUsers('assoc', true);
+		foreach ((array)$rows as $row) {
+			if (isset($row['username']) && $row['username'] === $username) return $row;
+		}
+		return null;
+	}
+
+	private function chatSafe($value) {
+		return $this->frogman ? $this->frogman->sanitizeForChat($value) : (string)$value;
 	}
 }
