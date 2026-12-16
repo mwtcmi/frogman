@@ -38,6 +38,16 @@ abstract class AbstractTool {
 	}
 
 	/**
+	 * Top-level param names allowed to contain CR, LF or NUL. runTool() rejects
+	 * those characters in every other string param, at any depth, because most
+	 * params end up in line-based Asterisk config. Override only for params
+	 * that never reach config (e.g. a GraphQL query stored in an oc_* table).
+	 */
+	public function multilineParams() {
+		return [];
+	}
+
+	/**
 	 * Run a fwconsole command. Centralized wrapper so any FreePBX-side change to the
 	 * binary path or argv shape is patched in one place. Tools should call this rather
 	 * than reaching for exec() directly, so we stay within the FreePBX walls.

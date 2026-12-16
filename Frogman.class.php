@@ -4172,6 +4172,27 @@ class Frogman extends \FreePBX_Helpers implements \BMO {
 		return isset($this->tools[$name]) ? $this->tools[$name] : null;
 	}
 
+	/**
+	 * Path of the first param key or string value containing CR, LF or NUL,
+	 * or null if clean. Most tool params end up in line-based Asterisk config
+	 * that FreePBX writes without escaping, so these are rejected for every
+	 * tool before validate() runs. $exempt lists top-level names to skip.
+	 */
+	public static function findControlChar(array $params, array $exempt = [], $prefix = '') {
+		foreach ($params as $k => $v) {
+			$path = $prefix === '' ? (string)$k : "{$prefix}.{$k}";
+			if ($prefix === '' && in_array((string)$k, $exempt, true)) continue;
+			if (preg_match('/[\r\n\0]/', (string)$k)) return $path;
+			if (is_array($v)) {
+				$hit = self::findControlChar($v, [], $path);
+				if ($hit !== null) return $hit;
+			} elseif (is_string($v) && preg_match('/[\r\n\0]/', $v)) {
+				return $path;
+			}
+		}
+		return null;
+	}
+
 	public function runTool($name, $params, $userId = null, $sessionId = null,
 	                        $chatInput = null, $interpretedAs = null) {
 		$this->loadTools();
@@ -4215,12 +4236,19 @@ class Frogman extends \FreePBX_Helpers implements \BMO {
 			}
 		}
 
+		$badParam = self::findControlChar(is_array($params) ? $params : [],
+			method_exists($tool, 'multilineParams') ? $tool->multilineParams() : []);
+		if ($badParam !== null) {
+			$shown = addcslashes($badParam, "\0..\37\"");
+			return ['status' => 'error', 'message' => "Validation failed: parameter \"{$shown}\" contains a line break or NUL character"];
+		}
+
 		$validation = $tool->validate($params);
 		if ($validation !== true) {
 			return ['status' => 'error', 'message' => "Validation failed: {$validation}"];
 		}
 
-		$auditId = $this->auditIntent($name, $params, $userId, $sessionId, $chatInput, $interpretedAs);
+		$auditId =$this->auditIntent($name, $params, $userId, $sessionId, $chatInput, $interpretedAs);
 
 		try {
 			$result = $tool->execute($params, [
