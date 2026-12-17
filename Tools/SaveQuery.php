@@ -30,6 +30,11 @@ class SaveQuery extends AbstractTool {
 		return null;
 	}
 
+	// Stored in oc_saved_queries and parsed as GraphQL; never written to config.
+	public function multilineParams() {
+		return ['query', 'param_spec'];
+	}
+
 	public function permissionLevel() { return self::PERM_WRITE; }
 	public function execute($params, $context) {
 		$confirm = !empty($params['confirm']) && $params['confirm'] === true;

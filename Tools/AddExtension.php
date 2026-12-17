@@ -17,11 +17,28 @@ class AddExtension extends AbstractTool {
 		if (empty($params['ext'])) {
 			return 'Parameter "ext" is required';
 		}
-		if (!preg_match('/^\d+$/', $params['ext'])) {
+		if (!preg_match('/^\d+\z/', $params['ext'])) {
 			return 'Parameter "ext" must be numeric';
 		}
 		if (empty($params['name'])) {
 			return 'Parameter "name" is required';
+		}
+		// Two-layer validation (same convention as fm_update_extension): these
+		// land raw in Asterisk config lines (pjsip, voicemail.conf via
+		// Voicemail's quick-create hook), so reject framing + comment chars.
+		foreach (['name', 'secret'] as $f) {
+			if (isset($params[$f]) && preg_match('/[\r\n\0;]/', (string)$params[$f])) {
+				return "Parameter \"{$f}\" contains disallowed control or comment characters";
+			}
+		}
+		if (isset($params['vm']) && !in_array($params['vm'], ['yes', 'no'], true)) {
+			return 'Parameter "vm" must be "yes" or "no"';
+		}
+		if (isset($params['vmpwd']) && $params['vmpwd'] !== '' && !preg_match('/^\d{1,20}\z/', (string)$params['vmpwd'])) {
+			return 'Parameter "vmpwd" must be 1-20 digits';
+		}
+		if (isset($params['email']) && $params['email'] !== '' && !filter_var((string)$params['email'], FILTER_VALIDATE_EMAIL)) {
+			return 'Parameter "email" must be a valid email address';
 		}
 		return true;
 	}
