@@ -29,7 +29,18 @@ class UpdateActivation extends AbstractTool {
 		// `fwconsole sa activate <depid>` is the GUI-equivalent (full handshake +
 		// regen + apache restart). Apache restart kills the current request from
 		// the web chat, so background it. CLI invocations are unaffected either way.
-		$logFile = '/tmp/frogman-activation-' . time() . '.log';
+		//
+		// Issue #31: prune stale activation logs from prior runs so they don't
+		// accumulate in /tmp. unlink() removes a symlink itself, not its target,
+		// so pruning our own name pattern is safe. The randomized suffix below
+		// means the path isn't predictable, closing the /tmp symlink-preplacement
+		// window (CWE-377) on the file we're about to have the shell create.
+		foreach (glob('/tmp/frogman-activation-*.log') ?: [] as $old) {
+			if (is_file($old) && (time() - (int)@filemtime($old)) > 86400) {
+				@unlink($old);
+			}
+		}
+		$logFile = '/tmp/frogman-activation-' . time() . '-' . bin2hex(random_bytes(4)) . '.log';
 		$this->runFwconsole(['sa', 'activate', $depid], [
 			'sudo' => true,
 			'background' => true,

@@ -39,12 +39,11 @@ class AuditCallerIdPosture extends AbstractTool {
 			$id = $t['trunkid'] ?? null;
 			if ($id === null) continue;
 
-			try {
-				$details = $this->freepbx->Core->getTrunkDetails($id);
-			} catch (\Throwable $e) {
-				continue;
-			}
-			$cid = (string)($details['outcid'] ?? '');
+			// Trunk outbound CID lives in the `trunks` table (returned by listTrunks),
+			// NOT in getTrunkDetails(), which reads only the tech table (pjsip/sip
+			// keyword-data). Reading it from getTrunkDetails returned empty for every
+			// trunk and produced a false "no outbound CID" finding (issue #45).
+			$cid = (string)($t['outcid'] ?? '');
 
 			foreach ($this->classifyCid($cid, 'trunk', $ownedDids) as $issue) {
 				$findings[] = [
@@ -231,16 +230,30 @@ class AuditCallerIdPosture extends AbstractTool {
 			return false;
 		}
 		if (empty($trunkIds) || !is_array($trunkIds)) return false;
+		$outcidMap = $this->trunkOutcidMap();
 		foreach ($trunkIds as $tid) {
-			try {
-				$d = $this->freepbx->Core->getTrunkDetails($tid);
-			} catch (\Throwable $e) {
-				continue;
-			}
-			$tcid = (string)($d['outcid'] ?? '');
+			// See #45: outcid is a trunks-table column, not a getTrunkDetails key.
+			$tcid = (string)($outcidMap[$tid] ?? '');
 			if ($tcid !== '') return false;
 		}
 		return true;
+	}
+
+	/** Lazily cache trunkid => outbound CID from the trunks table. */
+	private $trunkOutcidCache = null;
+	private function trunkOutcidMap() {
+		if ($this->trunkOutcidCache !== null) return $this->trunkOutcidCache;
+		$map = [];
+		try {
+			foreach (($this->freepbx->Core->listTrunks() ?: []) as $t) {
+				$tid = $t['trunkid'] ?? null;
+				if ($tid !== null) $map[$tid] = (string)($t['outcid'] ?? '');
+			}
+		} catch (\Throwable $e) {
+			// leave map empty on failure
+		}
+		$this->trunkOutcidCache = $map;
+		return $map;
 	}
 
 	/**
