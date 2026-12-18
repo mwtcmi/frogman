@@ -39,7 +39,7 @@ class RevokeApiToken extends AbstractTool {
 			$id = (int)$ids[0];
 		}
 
-		$sth = $db->prepare("SELECT username, description FROM oc_api_tokens WHERE id = ?");
+		$sth = $db->prepare("SELECT username, description, protected FROM oc_api_tokens WHERE id = ?");
 		$sth->execute([$id]);
 		$token = $sth->fetch(\PDO::FETCH_ASSOC);
 		if (!$token) throw new \Exception("Token {$id} not found");
@@ -47,6 +47,15 @@ class RevokeApiToken extends AbstractTool {
 		$userSan = $this->frogman->sanitizeForChat($token['username']);
 		$descSan = $this->frogman->sanitizeForChat($token['description'] ?? '');
 		$label = "token #{$id} (`{$userSan}`" . (!empty($token['description']) ? ", \"{$descSan}\"" : '') . ")";
+
+		// Protected/system token: revocable only from the local CLI. The GUI and any
+		// remote/HTTP/MCP caller are refused here, server-side, so a click in the
+		// Tokens sidebar cannot take it down. Unprotect it first from the CLI
+		// (fm_protect_api_token with protected:false) if you really mean to revoke it.
+		if (!empty($token['protected']) && !$this->tokenCallerContext()['isCli']) {
+			throw new \Exception("{$label} is a protected/system token and cannot be revoked from the GUI or API. "
+				. "Revoke it from the server CLI, e.g.: fwconsole frogman:tool fm_revoke_api_token '{\"id\":{$id},\"confirm\":true}'");
+		}
 
 		if (!$confirm) {
 			return ['dry_run' => true, 'message' => "Would revoke {$label}."];

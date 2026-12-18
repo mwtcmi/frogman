@@ -179,3 +179,23 @@ try {
 	}
 	throw $e;
 }
+
+// Protected/system token flag. A protected token can only be revoked, deleted,
+// or unprotected from the local CLI — the GUI (and any remote/HTTP/MCP caller)
+// is refused server-side. Used to pin a service token that must not be revoked
+// by a click in the Tokens sidebar. 0 = normal, 1 = protected. Idempotent
+// SHOW COLUMNS guard, same pattern as last_used_at.
+try {
+	$tokenCols2 = $frogmanDb->query("SHOW COLUMNS FROM oc_api_tokens")->fetchAll(\PDO::FETCH_COLUMN);
+	if (!in_array('protected', $tokenCols2, true)) {
+		$frogmanDb->query("ALTER TABLE oc_api_tokens ADD COLUMN protected TINYINT UNSIGNED NOT NULL DEFAULT 0 AFTER last_used_at");
+	}
+	if (function_exists('out')) {
+		out(_("Frogman: ensured oc_api_tokens has protected column."));
+	}
+} catch (\Throwable $e) {
+	if (function_exists('out')) {
+		out(_("Frogman: protected-column migration failed — ") . $e->getMessage());
+	}
+	throw $e;
+}

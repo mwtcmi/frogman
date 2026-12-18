@@ -432,6 +432,7 @@ $(function() {
 					var level = (t.level || 'read').toLowerCase();
 					var levelClass = 'oc-tokens-level-' + (['read','write','admin'].indexOf(level) >= 0 ? level : 'read');
 					var badges = '';
+					if (t.protected)      badges += '<span class="oc-tokens-badge oc-tokens-badge-protected" title="Protected: can only be revoked or deleted from the server CLI">🔒 protected</span>';
 					if (!t.active)        badges += '<span class="oc-tokens-badge oc-tokens-badge-revoked">revoked</span>';
 					else if (t.never_used) badges += '<span class="oc-tokens-badge oc-tokens-badge-never">never used</span>';
 					else if (t.stale)      badges += '<span class="oc-tokens-badge oc-tokens-badge-stale">stale</span>';
@@ -441,8 +442,12 @@ $(function() {
 					// revoked token → Delete (hard, DROPs the row)
 					// There's no "reactivate" tool, so requiring Revoke-first means an
 					// accidental Revoke leaves the row recoverable for one more deliberate step.
+					// Protected tokens show no action button at all: the server refuses a
+					// GUI revoke/delete regardless, so offering the button would only mislead.
 					var actions = '';
-					if (t.active) {
+					if (t.protected) {
+						actions = '<div class="oc-tokens-protected-note">🔒 Protected. Revoke or delete from the server CLI.</div>';
+					} else if (t.active) {
 						actions = '<button class="oc-tokens-revoke" data-id="' + escapeHtml(String(t.id)) + '" data-user="' + escapeHtml(t.username) + '">Revoke</button>';
 					} else {
 						actions = '<button class="oc-tokens-delete" data-id="' + escapeHtml(String(t.id)) + '" data-user="' + escapeHtml(t.username) + '">Delete</button>';

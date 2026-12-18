@@ -16,84 +16,91 @@ class ChatParser {
 		return self::$db;
 	}
 
-	private static function getPending($sessionId) {
-		$db = self::getDb();
-		$sth = $db->prepare("SELECT context FROM oc_sessions WHERE id = ? AND status = 'pending_confirm'");
-		$sth->execute([$sessionId]);
-		$row = $sth->fetch(\PDO::FETCH_ASSOC);
-		if ($row && !empty($row['context'])) {
-			return json_decode($row['context'], true);
-		}
-		return null;
+	// Issue #30: identity that the current request's pending rows are scoped to.
+	// The HTTP chat handler calls bindUser() with the authenticated user before
+	// parse(); it stays set for the whole request (incl. the later setFollowUp).
+	// Null (CLI, or any caller that doesn't bind) falls back to session-id-only
+	// scoping, which preserves the process-scoped `cli-<uid>-<pid>` behaviour.
+	private static $boundUser = null;
+
+	public static function bindUser($user) {
+		self::$boundUser = ($user === '' || $user === null) ? null : (string) $user;
 	}
 
-	private static function setPending($sessionId, $tool, $params) {
+	// Extra "AND user_id = ?" predicate (plus its bound arg) applied to reads and
+	// clears when an identity is bound, so a reused session_id can't let one user
+	// pick up another's queued tool. Returns ['', []] when unbound.
+	private static function userPredicate() {
+		return self::$boundUser === null ? ['', []] : [' AND user_id = ?', [self::$boundUser]];
+	}
+
+	// One place that reads a session's stored context for a given status, scoped
+	// to the bound identity. Returns the raw JSON string or null.
+	private static function readSessionContext($sessionId, $status) {
 		$db = self::getDb();
-		$data = json_encode(['tool' => $tool, 'params' => $params]);
+		list($uSql, $uArgs) = self::userPredicate();
+		$sth = $db->prepare("SELECT context FROM oc_sessions WHERE id = ? AND status = ?" . $uSql);
+		$sth->execute(array_merge([$sessionId, $status], $uArgs));
+		$row = $sth->fetch(\PDO::FETCH_ASSOC);
+		return ($row && !empty($row['context'])) ? $row['context'] : null;
+	}
+
+	// One place that writes a session's pending context. The row's primary key is
+	// the session id, so a row is unique per session id regardless of user; each
+	// write claims the row for the current identity (user_id = boundUser). Reads
+	// then enforce that identity, so a different user can only retrieve a row they
+	// themselves last wrote. Closes the issue #30 cross-session pickup.
+	private static function upsertSession($sessionId, $data, $status) {
+		$db = self::getDb();
 		$sth = $db->prepare("SELECT id FROM oc_sessions WHERE id = ?");
 		$sth->execute([$sessionId]);
 		if ($sth->fetch()) {
-			$sth = $db->prepare("UPDATE oc_sessions SET context = ?, status = 'pending_confirm', last_activity = ? WHERE id = ?");
-			$sth->execute([$data, time(), $sessionId]);
+			$sth = $db->prepare("UPDATE oc_sessions SET context = ?, status = ?, last_activity = ?, user_id = ? WHERE id = ?");
+			$sth->execute([$data, $status, time(), self::$boundUser, $sessionId]);
 		} else {
-			$sth = $db->prepare("INSERT INTO oc_sessions (id, user_id, started_at, last_activity, context, status) VALUES (?, NULL, ?, ?, ?, 'pending_confirm')");
-			$sth->execute([$sessionId, time(), time(), $data]);
+			$sth = $db->prepare("INSERT INTO oc_sessions (id, user_id, started_at, last_activity, context, status) VALUES (?, ?, ?, ?, ?, ?)");
+			$sth->execute([$sessionId, self::$boundUser, time(), time(), $data, $status]);
 		}
+	}
+
+	private static function getPending($sessionId) {
+		$raw = self::readSessionContext($sessionId, 'pending_confirm');
+		return $raw !== null ? json_decode($raw, true) : null;
+	}
+
+	private static function setPending($sessionId, $tool, $params) {
+		self::upsertSession($sessionId, json_encode(['tool' => $tool, 'params' => $params]), 'pending_confirm');
 	}
 
 	private static function clearPending($sessionId) {
 		$db = self::getDb();
-		$sth = $db->prepare("UPDATE oc_sessions SET status = 'active', context = NULL WHERE id = ?");
-		$sth->execute([$sessionId]);
+		list($uSql, $uArgs) = self::userPredicate();
+		$sth = $db->prepare("UPDATE oc_sessions SET status = 'active', context = NULL WHERE id = ?" . $uSql);
+		$sth->execute(array_merge([$sessionId], $uArgs));
 	}
 
 	public static function setFollowUp($sessionId, $tool, $params, $needsInput = null, $inputPrompt = null) {
-		$db = self::getDb();
 		$payload = ['tool' => $tool, 'params' => $params, 'type' => 'followup'];
 		if ($needsInput) {
 			$payload['needs_input'] = $needsInput;
 			if ($inputPrompt) $payload['input_prompt'] = $inputPrompt;
 		}
-		$data = json_encode($payload);
-		$sth = $db->prepare("SELECT id FROM oc_sessions WHERE id = ?");
-		$sth->execute([$sessionId]);
-		if ($sth->fetch()) {
-			$sth = $db->prepare("UPDATE oc_sessions SET context = ?, status = 'pending_confirm', last_activity = ? WHERE id = ?");
-			$sth->execute([$data, time(), $sessionId]);
-		} else {
-			$sth = $db->prepare("INSERT INTO oc_sessions (id, user_id, started_at, last_activity, context, status) VALUES (?, NULL, ?, ?, ?, 'pending_confirm')");
-			$sth->execute([$sessionId, time(), time(), $data]);
-		}
+		self::upsertSession($sessionId, json_encode($payload), 'pending_confirm');
 	}
 
 	private static function getInputPending($sessionId) {
-		$db = self::getDb();
-		$sth = $db->prepare("SELECT context FROM oc_sessions WHERE id = ? AND status = 'pending_input'");
-		$sth->execute([$sessionId]);
-		$row = $sth->fetch(\PDO::FETCH_ASSOC);
-		if ($row && !empty($row['context'])) {
-			return json_decode($row['context'], true);
-		}
-		return null;
+		$raw = self::readSessionContext($sessionId, 'pending_input');
+		return $raw !== null ? json_decode($raw, true) : null;
 	}
 
 	public static function setInputPrompt($sessionId, $tool, $params, $inputParam) {
-		$db = self::getDb();
 		$data = json_encode([
 			'tool' => $tool,
 			'params' => $params,
 			'type' => 'input',
 			'input_param' => $inputParam,
 		]);
-		$sth = $db->prepare("SELECT id FROM oc_sessions WHERE id = ?");
-		$sth->execute([$sessionId]);
-		if ($sth->fetch()) {
-			$sth = $db->prepare("UPDATE oc_sessions SET context = ?, status = 'pending_input', last_activity = ? WHERE id = ?");
-			$sth->execute([$data, time(), $sessionId]);
-		} else {
-			$sth = $db->prepare("INSERT INTO oc_sessions (id, user_id, started_at, last_activity, context, status) VALUES (?, NULL, ?, ?, ?, 'pending_input')");
-			$sth->execute([$sessionId, time(), time(), $data]);
-		}
+		self::upsertSession($sessionId, $data, 'pending_input');
 	}
 
 	// Multi-step input wizard. $prompts is an ordered list of:
@@ -103,22 +110,13 @@ class ChatParser {
 	// without skip_default, "skip" cancels the wizard. After all prompts are answered
 	// the tool runs WITHOUT confirm:true so its dry-run preview surfaces.
 	public static function setInputWizard($sessionId, $tool, $params, $prompts) {
-		$db = self::getDb();
 		$data = json_encode([
 			'tool' => $tool,
 			'params' => $params,
 			'type' => 'wizard',
 			'prompts' => $prompts,
 		]);
-		$sth = $db->prepare("SELECT id FROM oc_sessions WHERE id = ?");
-		$sth->execute([$sessionId]);
-		if ($sth->fetch()) {
-			$sth = $db->prepare("UPDATE oc_sessions SET context = ?, status = 'pending_input', last_activity = ? WHERE id = ?");
-			$sth->execute([$data, time(), $sessionId]);
-		} else {
-			$sth = $db->prepare("INSERT INTO oc_sessions (id, user_id, started_at, last_activity, context, status) VALUES (?, NULL, ?, ?, ?, 'pending_input')");
-			$sth->execute([$sessionId, time(), time(), $data]);
-		}
+		self::upsertSession($sessionId, $data, 'pending_input');
 	}
 
 	// ── Macro engine ─────────────────────────────────────────────
@@ -146,26 +144,13 @@ class ChatParser {
 	}
 
 	private static function saveMacroState($sessionId, $state) {
-		$db = self::getDb();
-		$data = json_encode($state);
-		$sth = $db->prepare("SELECT id FROM oc_sessions WHERE id = ?");
-		$sth->execute([$sessionId]);
-		if ($sth->fetch()) {
-			$sth = $db->prepare("UPDATE oc_sessions SET context = ?, status = 'pending_input', last_activity = ? WHERE id = ?");
-			$sth->execute([$data, time(), $sessionId]);
-		} else {
-			$sth = $db->prepare("INSERT INTO oc_sessions (id, user_id, started_at, last_activity, context, status) VALUES (?, NULL, ?, ?, ?, 'pending_input')");
-			$sth->execute([$sessionId, time(), time(), $data]);
-		}
+		self::upsertSession($sessionId, json_encode($state), 'pending_input');
 	}
 
 	public static function advanceMacro($sessionId, $userInput) {
-		$db = self::getDb();
-		$sth = $db->prepare("SELECT context FROM oc_sessions WHERE id = ? AND status = 'pending_input'");
-		$sth->execute([$sessionId]);
-		$row = $sth->fetch(\PDO::FETCH_ASSOC);
-		if (!$row) return ['response' => 'Macro state lost.'];
-		$state = json_decode($row['context'], true);
+		$raw = self::readSessionContext($sessionId, 'pending_input');
+		if ($raw === null) return ['response' => 'Macro state lost.'];
+		$state = json_decode($raw, true);
 		if (($state['type'] ?? '') !== 'macro') return ['response' => 'Not in a macro flow.'];
 
 		$macro = self::getMacroDef($state['name']);
@@ -1003,6 +988,21 @@ class ChatParser {
 			self::setPending($sessionId, 'fm_delete_api_token', $params);
 			return ['tool' => 'fm_delete_api_token', 'params' => $params];
 		}
+		// Protect / unprotect a token. fm_protect_api_token is CLI-only server-side:
+		// from the GUI console it returns the CLI-only refusal; from fwconsole chat it
+		// works (no admin session). Digits → id, otherwise username.
+		if (preg_match('/^protect\s+(?:api\s+)?token\s+(\S+)$/i', $msg, $m)) {
+			$params = ctype_digit($m[1]) ? ['id' => (int)$m[1]] : ['username' => $m[1]];
+			$params['protected'] = true;
+			self::setPending($sessionId, 'fm_protect_api_token', $params);
+			return ['tool' => 'fm_protect_api_token', 'params' => $params];
+		}
+		if (preg_match('/^unprotect\s+(?:api\s+)?token\s+(\S+)$/i', $msg, $m)) {
+			$params = ctype_digit($m[1]) ? ['id' => (int)$m[1]] : ['username' => $m[1]];
+			$params['protected'] = false;
+			self::setPending($sessionId, 'fm_protect_api_token', $params);
+			return ['tool' => 'fm_protect_api_token', 'params' => $params];
+		}
 
 		// ── Admin Users ──
 		if (preg_match('/^create\s+admin\s+(\S+)(?:\s+(?:for|named?)\s+(.+))?$/i', $msg, $m)) {
@@ -1064,6 +1064,26 @@ class ChatParser {
 			$params = ['number' => $m[3]];
 			self::setPending($sessionId, 'fm_remove_blacklist', $params);
 			return ['tool' => 'fm_remove_blacklist', 'params' => $params];
+		}
+
+		// ── Firewall blacklist (network IPs/hosts; distinct from the number blacklist above) ──
+		// Host token allows IPv4/IPv6/CIDR/hostname (dots, colons, slash). The number
+		// anchors above require pure digits, so an IP never collides with them.
+		if (preg_match('/^(list|show)\s+(the\s+)?firewall\s+black_?list$/i', $lower)
+			|| preg_match('/^(list|show)\s+blocked\s+ips?$/i', $lower)) {
+			return ['tool' => 'fm_firewall_blacklist_list', 'params' => []];
+		}
+		if (preg_match('#^(?:firewall\s+)?(?:block|blacklist|ban)\s+(?:ip|host)\s+([0-9A-Za-z.:_/\-]+)$#i', $msg, $m)
+			|| preg_match('#^firewall\s+(?:block|blacklist)\s+([0-9A-Za-z.:_/\-]+)$#i', $msg, $m)) {
+			$params = ['host' => $m[1]];
+			self::setPending($sessionId, 'fm_firewall_blacklist_add', $params);
+			return ['tool' => 'fm_firewall_blacklist_add', 'params' => $params];
+		}
+		if (preg_match('#^(?:firewall\s+)?(?:unblock|unblacklist|unban)\s+(?:ip|host)\s+([0-9A-Za-z.:_/\-]+)$#i', $msg, $m)
+			|| preg_match('#^firewall\s+(?:unblock|unblacklist|unban)\s+([0-9A-Za-z.:_/\-]+)$#i', $msg, $m)) {
+			$params = ['host' => $m[1]];
+			self::setPending($sessionId, 'fm_firewall_blacklist_remove', $params);
+			return ['tool' => 'fm_firewall_blacklist_remove', 'params' => $params];
 		}
 
 		// ── Callbacks ──
@@ -2488,6 +2508,7 @@ class ChatParser {
   `create api token <username>` — generate a new API token (defaults to read; append ` with write` or ` with admin` to change level)
   `revoke api token <id-or-username>` — soft-revoke (also accepts `revoke <id-or-username> token`)
   `delete api token <id-or-username>` — permanently remove a revoked token row (also accepts `delete <id-or-username> token`)
+  `protect api token <id-or-username>` / `unprotect api token <id-or-username>` — pin a token so the GUI cannot revoke/delete it (CLI-only)
 
 **Misc Destinations:**
   `list destinations`
@@ -2535,6 +2556,8 @@ class ChatParser {
 
 **Firewall:**
   `show firewall` / `add <network> to zone <zone>`
+  `list firewall blacklist` / `show blocked ips`
+  `firewall block <ip>` / `firewall unblock <ip>`
 
 **Backups & Storage:**
   `list backup jobs` / `show backup <id>`

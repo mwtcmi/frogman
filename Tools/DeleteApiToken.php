@@ -41,7 +41,7 @@ class DeleteApiToken extends AbstractTool {
 			$id = (int)$rows[0]['id'];
 		}
 
-		$sth = $db->prepare("SELECT username, description, active FROM oc_api_tokens WHERE id = ?");
+		$sth = $db->prepare("SELECT username, description, active, protected FROM oc_api_tokens WHERE id = ?");
 		$sth->execute([$id]);
 		$token = $sth->fetch(\PDO::FETCH_ASSOC);
 		if (!$token) throw new \Exception("Token {$id} not found");
@@ -49,6 +49,12 @@ class DeleteApiToken extends AbstractTool {
 		$userSan = $this->frogman->sanitizeForChat($token['username']);
 		$descSan = $this->frogman->sanitizeForChat($token['description'] ?? '');
 		$label = "token #{$id} (`{$userSan}`" . (!empty($token['description']) ? ", \"{$descSan}\"" : '') . ")";
+
+		// Protected/system token: deletable only from the local CLI (see RevokeApiToken).
+		if (!empty($token['protected']) && !$this->tokenCallerContext()['isCli']) {
+			throw new \Exception("{$label} is a protected/system token and cannot be deleted from the GUI or API. "
+				. "Delete it from the server CLI, e.g.: fwconsole frogman:tool fm_delete_api_token '{\"id\":{$id},\"confirm\":true}'");
+		}
 
 		if (!$confirm) {
 			$status = $token['active'] ? 'active' : 'revoked';

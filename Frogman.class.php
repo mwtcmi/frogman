@@ -220,7 +220,7 @@ class Frogman extends \FreePBX_Helpers implements \BMO {
 		header('Content-Type: application/json');
 
 		try {
-			$this->authenticateRequest();
+			$authUser = $this->authenticateRequest();
 		} catch (\Exception $e) {
 			http_response_code(401);
 			echo json_encode(['reply' => $e->getMessage()]);
@@ -240,9 +240,24 @@ class Frogman extends \FreePBX_Helpers implements \BMO {
 		}
 
 		$message = trim($body['message']);
-		$sessionId = $body['session_id'] ?? 'chat-default';
+
+		// Issue #30: fail closed on a missing/blank session_id instead of
+		// defaulting to a shared 'chat-default' bucket. Pending confirm/cancel
+		// state is keyed on session_id, so two ad-hoc API callers that both
+		// omitted it would collide on the same pending row (last writer wins).
+		// Each caller must supply its own session_id.
+		$sessionId = isset($body['session_id']) ? trim((string)$body['session_id']) : '';
+		if ($sessionId === '') {
+			http_response_code(400);
+			echo json_encode(['reply' => 'Send a "session_id" in the JSON body. Pending confirmations are scoped to it, so it must be unique per caller.']);
+			return;
+		}
 
 		require_once __DIR__ . '/Tools/ChatParser.php';
+		// Issue #30: bind pending rows to the authenticated identity so a
+		// different user reusing the same session_id can't pick up another
+		// caller's queued tool. Persists for the setFollowUp() call below too.
+		\FreePBX\modules\Frogman\ChatParser::bindUser($authUser);
 		$parsed = \FreePBX\modules\Frogman\ChatParser::parse($message, $sessionId);
 
 		// If the parser returned a direct text response (help, error, cancel)

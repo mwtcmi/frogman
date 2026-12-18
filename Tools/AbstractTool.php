@@ -327,22 +327,28 @@ abstract class AbstractTool {
 		$exten = $parts[1] ?? '';
 
 		if (strpos($context, 'from-did-direct') !== false || strpos($context, 'ext-local') !== false) {
-			$sth = $db->prepare("SELECT name FROM users WHERE extension = ?");
-			$sth->execute([$exten]);
-			$name = $sth->fetchColumn() ?: '';
+			// BMO (#27): Core()->getUser($ext) returns the user row incl. 'name'.
+			// Verified present with this signature on FreePBX 17.0.x (2026-12).
+			$u = $this->freepbx->Core->getUser($exten);
+			$name = (is_array($u) && !empty($u['name'])) ? $u['name'] : '';
 			return ['type' => 'extension', 'label' => $name ? "{$exten} ({$name})" : "Ext {$exten}", 'key' => "ext:{$exten}"];
 		}
 		if (strpos($context, 'ext-group') !== false) {
+			// BMO check (#27): Ringgroups has no single-record getter in FreePBX
+			// 17.0.x (2026-12) — only getAllGroups(), which bulk-fetches every
+			// group. A keyed read is cheaper for a per-destination label, so the
+			// direct `ringgroups` read stays.
 			$sth = $db->prepare("SELECT description FROM ringgroups WHERE grpnum = ?");
 			$sth->execute([$exten]);
 			$name = $sth->fetchColumn() ?: '';
 			return ['type' => 'ringgroup', 'label' => $name ? "Ring Group {$exten}: {$name}" : "Ring Group {$exten}", 'key' => "rg:{$exten}"];
 		}
 		if (strpos($context, 'ext-queues') !== false) {
-			// queues_config has a direct `descr` column per row (matches the pattern used
-			// by SearchPbx). Previous query used `queues_config` with a `keyword='descr'`
-			// filter — that's the schema of queues_details, not queues_config — so the
-			// filter matched nothing and every queue rendered as the unnamed "Queue N" label.
+			// BMO check (#27): Queues has no single-record name getter in FreePBX
+			// 17.0.x (2026-12); getQueuesDetails is AMI-backed and bulk (see
+			// feedback_queues_bmo_quirks), overkill for a label. Keep the keyed
+			// `descr` read. (Column corrected in #15: queues_config.descr, not a
+			// keyword row in queues_details.)
 			$sth = $db->prepare("SELECT descr FROM queues_config WHERE extension = ? LIMIT 1");
 			$sth->execute([$exten]);
 			$name = $sth->fetchColumn() ?: '';
@@ -350,12 +356,18 @@ abstract class AbstractTool {
 		}
 		if (strpos($context, 'ivr-') !== false) {
 			$id = preg_replace('/[^0-9]/', '', $context);
-			$sth = $db->prepare("SELECT name FROM ivr_details WHERE id = ?");
-			$sth->execute([$id]);
-			$name = $sth->fetchColumn() ?: '';
+			// BMO (#27): Ivr()->getDetails($id) returns the IVR row incl. 'name'.
+			// Verified present with this signature on FreePBX 17.0.x (2026-12).
+			$d = $this->freepbx->Ivr->getDetails($id);
+			$name = (is_array($d) && !empty($d['name'])) ? $d['name'] : '';
 			return ['type' => 'ivr', 'label' => $name ? "IVR: {$name}" : "IVR {$id}", 'key' => "ivr:{$id}"];
 		}
 		if (strpos($context, 'timeconditions') !== false) {
+			// BMO check (#27): Timeconditions::getTimeCondition($id) exists but also
+			// resolves the feature-code toggle state via astman and die_freepbx()s
+			// when there is no manager connection (FreePBX 17.0.x, 2026-12) — an
+			// unacceptable side effect for a display label. Keep the keyed
+			// `displayname` read.
 			$id = preg_replace('/[^0-9]/', '', $exten);
 			$sth = $db->prepare("SELECT displayname FROM timeconditions WHERE timeconditions_id = ?");
 			$sth->execute([$id]);
@@ -367,9 +379,11 @@ abstract class AbstractTool {
 			return ['type' => 'voicemail', 'label' => "Voicemail {$ext}", 'key' => "vm:{$ext}"];
 		}
 		if (strpos($context, 'app-announcement') !== false) {
-			$sth = $db->prepare("SELECT description FROM announcement WHERE announcement_id = ?");
-			$sth->execute([$exten]);
-			$name = $sth->fetchColumn() ?: '';
+			// BMO (#27): Announcement()->getAnnouncementByID($id) returns an assoc
+			// row incl. 'description'. Verified present with this signature on
+			// FreePBX 17.0.x (2026-12).
+			$a = $this->freepbx->Announcement->getAnnouncementByID($exten);
+			$name = (is_array($a) && !empty($a['description'])) ? $a['description'] : '';
 			return ['type' => 'announcement', 'label' => $name ? "Announcement: {$name}" : "Announcement {$exten}", 'key' => "ann:{$exten}"];
 		}
 		if (strpos($context, 'app-blackhole') !== false) {
@@ -377,6 +391,31 @@ abstract class AbstractTool {
 			return ['type' => 'terminate', 'label' => $labels[$exten] ?? "Terminate: {$exten}", 'key' => "term:{$exten}"];
 		}
 		return ['type' => 'unknown', 'label' => trim($dest), 'key' => 'raw:' . md5($dest)];
+	}
+
+	/**
+	 * Classify the caller surface for token-management tools.
+	 *
+	 * Returns ['hasSession' => bool, 'isLocal' => bool, 'isCli' => bool].
+	 *  - hasSession: a FreePBX admin GUI session is present ($_SESSION['AMP_user']).
+	 *    This is the signal that the call came from the Frogman console / admin GUI.
+	 *  - isLocal: the request has no (or a loopback) REMOTE_ADDR. The CLI harness
+	 *    runs with no HTTP request, so REMOTE_ADDR is empty there.
+	 *  - isCli: the tool is executing in a real shell process (fwconsole frogman:tool
+	 *    or frogman:chat). This is the ONLY surface allowed to manage a protected
+	 *    token. It is keyed on PHP_SAPI, NOT on REMOTE_ADDR: the GUI, the HTTP API,
+	 *    and the MCP server (which runs tools by calling the admin ajax endpoint)
+	 *    all execute under an HTTP SAPI (fpm/apache) even when the caller is on
+	 *    127.0.0.1 with no admin session. Keying on "local IP" would therefore let
+	 *    a local MCP/API admin-token caller revoke a protected token, defeating the
+	 *    containment. PHP_SAPI is set by the runtime and cannot be spoofed over HTTP.
+	 */
+	protected function tokenCallerContext() {
+		$ip = $_SERVER['REMOTE_ADDR'] ?? '';
+		$hasSession = !empty($_SESSION['AMP_user']);
+		$isLocal = in_array($ip, ['127.0.0.1', '::1', ''], true);
+		$isCli = in_array(PHP_SAPI, ['cli', 'phpdbg'], true);
+		return ['hasSession' => $hasSession, 'isLocal' => $isLocal, 'isCli' => $isCli];
 	}
 
 	/**

@@ -9,7 +9,7 @@ class ListApiTokens extends AbstractTool {
 	public function permissionLevel() { return self::PERM_ADMIN; }
 	public function execute($params, $context) {
 		$db = $this->freepbx->Database;
-		$sth = $db->query("SELECT id, username, description, level, active, created_at, last_used_at FROM oc_api_tokens ORDER BY created_at DESC");
+		$sth = $db->query("SELECT id, username, description, level, active, created_at, last_used_at, protected FROM oc_api_tokens ORDER BY created_at DESC");
 		$tokens = $sth->fetchAll(\PDO::FETCH_ASSOC);
 		$now = time();
 		foreach ($tokens as &$t) {
@@ -22,6 +22,7 @@ class ListApiTokens extends AbstractTool {
 			// Active tokens only; revoked ones aren't relevant to staleness signals.
 			$t['stale'] = ($t['active'] && $lastUsed > 0 && ($now - $lastUsed) > 60 * 86400);
 			$t['never_used'] = ($t['active'] && $lastUsed === 0);
+			$t['protected'] = !empty($t['protected']);
 		}
 		return ['count' => count($tokens), 'tokens' => $tokens];
 	}
