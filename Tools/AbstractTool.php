@@ -108,6 +108,28 @@ abstract class AbstractTool {
 	}
 
 	/**
+	 * Raise FreePBX's Apply Config flag after a write that needs a reload.
+	 *
+	 * The BMO methods tools call (Core::addUser, addDevice, ...) do not set
+	 * need_reload; in the GUI the page handlers call needreload() after the
+	 * write. Frogman bypasses those handlers, so runTool() calls this for every
+	 * successful result, keeping the GUI bar and fm_need_reload in step with
+	 * the tool's own needs_reload:true. Dry runs never set the flag.
+	 *
+	 * @return bool true if the flag was set
+	 */
+	public static function flagReloadIfNeeded($result) {
+		if (!is_array($result) || empty($result['needs_reload']) || !empty($result['dry_run'])) {
+			return false;
+		}
+		if (!function_exists('needreload')) {
+			return false;
+		}
+		needreload();
+		return true;
+	}
+
+	/**
 	 * Filter for Asterisk internal channels that aren't real phone calls.
 	 * Message/* = SIP MESSAGE / SMS queue. AsyncGoto/* = dialplan jumps.
 	 * Both show up in `core show channels` but have blank caller IDs and no human on them.

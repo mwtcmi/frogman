@@ -4271,6 +4271,9 @@ class Frogman extends \FreePBX_Helpers implements \BMO {
 				'sessionId' => $sessionId,
 				'auditId' => $auditId,
 			]);
+			// Writes go through BMO, which (unlike the GUI page handlers) does
+			// not raise need_reload; do it here so Apply Config shows up.
+			\FreePBX\modules\Frogman\Tools\AbstractTool::flagReloadIfNeeded($result);
 			$this->auditOutcome($auditId, 'success', $result);
 			return ['status' => 'success', 'auditId' => $auditId, 'data' => $result];
 		} catch (\Exception $e) {
