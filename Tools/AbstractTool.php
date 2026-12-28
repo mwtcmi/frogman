@@ -138,6 +138,48 @@ abstract class AbstractTool {
 	}
 
 	/**
+	 * CSRF guard for requests authenticated by a FreePBX GUI session cookie.
+	 *
+	 * Frogman's endpoints register as allowremote (so API-token clients work),
+	 * which turns off FreePBX's own referer check. This applies the same idea
+	 * to cookie-authenticated requests only: the Origin header, or failing that
+	 * the Referer, must name the host being requested (HTTP_HOST, or the
+	 * X-Forwarded-Host a reverse proxy supplied; a cross-site page cannot set
+	 * either on the victim's request), and a POST body must be
+	 * application/json, which a cross-site form cannot send without a CORS
+	 * preflight. Token, CLI and localhost callers never reach this.
+	 *
+	 * @param array $server $_SERVER
+	 * @return string|null null if the request is same-origin, else the reason it was refused
+	 */
+	public static function crossSiteRefusal(array $server) {
+		$norm = function ($h) {
+			$h = strtolower(trim((string)$h));
+			return preg_replace('/:(80|443)$/', '', $h);
+		};
+		$hosts = [];
+		if (!empty($server['HTTP_HOST'])) $hosts[] = $norm($server['HTTP_HOST']);
+		if (!empty($server['HTTP_X_FORWARDED_HOST'])) {
+			$hosts[] = $norm(explode(',', $server['HTTP_X_FORWARDED_HOST'])[0]);
+		}
+		if (!$hosts) return 'no Host header';
+
+		$source = !empty($server['HTTP_ORIGIN']) ? (string)$server['HTTP_ORIGIN'] : (string)($server['HTTP_REFERER'] ?? '');
+		if ($source === '') return 'missing Origin and Referer';
+		if (strtolower($source) === 'null') return 'opaque Origin';
+		$u = parse_url($source);
+		if (!is_array($u) || empty($u['host'])) return 'unreadable Origin or Referer';
+		$src = $norm($u['host'] . (isset($u['port']) ? ':' . $u['port'] : ''));
+		if (!in_array($src, $hosts, true)) return 'cross-site request';
+
+		if (strtoupper((string)($server['REQUEST_METHOD'] ?? 'GET')) === 'POST') {
+			$ct = strtolower(trim(explode(';', (string)($server['CONTENT_TYPE'] ?? ''))[0]));
+			if ($ct !== 'application/json') return 'POST body must be sent as application/json';
+		}
+		return null;
+	}
+
+	/**
 	 * Raise FreePBX's Apply Config flag after a write that needs a reload.
 	 *
 	 * The BMO methods tools call (Core::addUser, addDevice, ...) do not set
