@@ -240,6 +240,10 @@
 				<column name="expires_at"/>
 			</key>
 		</table>
+		<table name="oc_permissions">
+			<field name="username" type="string" length="190" primarykey="true"/>
+			<field name="level" type="string" length="20" default="read"/>
+		</table>
 	</database>
 	<menuitems>
 		<frogman category="Admin">Frogman</frogman>

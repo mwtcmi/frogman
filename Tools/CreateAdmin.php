@@ -71,10 +71,23 @@ class CreateAdmin extends AbstractTool {
 			$email
 		);
 
-		// Set Frogman permission to admin
-		$db = $this->freepbx->Database;
-		$sth = $db->prepare("INSERT INTO oc_permissions (username, level) VALUES (?, 'admin') ON DUPLICATE KEY UPDATE level = 'admin'");
-		$sth->execute([$username]);
+		// Set Frogman permission to admin. The FreePBX admin already exists at
+		// this point, so a failure here is reported as a partial success with
+		// the credentials, not as an error that hides a working account.
+		try {
+			$db = $this->freepbx->Database;
+			$sth = $db->prepare("INSERT INTO oc_permissions (username, level) VALUES (?, 'admin') ON DUPLICATE KEY UPDATE level = 'admin'");
+			$sth->execute([$username]);
+		} catch (\Exception $e) {
+			return [
+				'dry_run' => false,
+				'partial' => true,
+				'message' => "Admin user `{$username}` was created in FreePBX, but setting its Frogman level failed. Run `set permission {$username} to admin` to finish.",
+				'username' => $username,
+				'password' => $password,
+				'needs_reload' => true,
+			];
+		}
 
 		return [
 			'dry_run' => false,

@@ -108,6 +108,36 @@ abstract class AbstractTool {
 	}
 
 	/**
+	 * Resolve the caller's Frogman permission level for runTool().
+	 *
+	 * Inputs are only the authenticated identity, never the request's session
+	 * ID (caller-controlled): an API token or localhost carries its own level;
+	 * a FreePBX GUI session carries a username, looked up via $lookup
+	 * (oc_permissions, then FreePBX sections); the CLI is admin, keyed on the
+	 * PHP runtime mode rather than the source address. Anything else, or any
+	 * unrecognised value, fails closed to 'read'.
+	 *
+	 * @param array|null $authContext ['user' => ..., 'level' => ...] from authenticateRequest()
+	 * @param string     $sapi        PHP_SAPI
+	 * @param callable   $lookup      function(string $username): string level
+	 * @return string 'read' | 'write' | 'admin'
+	 */
+	public static function resolveCallerLevel($authContext, $sapi, callable $lookup) {
+		$valid = ['read', 'write', 'admin'];
+		if (is_array($authContext) && !empty($authContext['level'])) {
+			return in_array($authContext['level'], $valid, true) ? $authContext['level'] : 'read';
+		}
+		if (is_array($authContext) && isset($authContext['user']) && (string)$authContext['user'] !== '') {
+			$level = $lookup((string)$authContext['user']);
+			return in_array($level, $valid, true) ? $level : 'read';
+		}
+		if ($sapi === 'cli') {
+			return 'admin';
+		}
+		return 'read';
+	}
+
+	/**
 	 * Raise FreePBX's Apply Config flag after a write that needs a reload.
 	 *
 	 * The BMO methods tools call (Core::addUser, addDevice, ...) do not set
