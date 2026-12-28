@@ -3793,7 +3793,7 @@ class Frogman extends \FreePBX_Helpers implements \BMO {
 			echo 'Invalid file';
 			return;
 		}
-		$path = __DIR__ . '/assets/exports/' . $file;
+		$path = $this->exportDir() . '/' . $file;
 		if (!file_exists($path)) {
 			http_response_code(404);
 			echo 'File not found';
@@ -3813,9 +3813,34 @@ class Frogman extends \FreePBX_Helpers implements \BMO {
 	 * Closes the path-traversal half of issue #20. Adding a new download
 	 * category is one line here plus a new value for the `kind` column.
 	 */
+	/**
+	 * Where fm_export_csv writes its files: under FreePBX's spool directory,
+	 * outside the web root. The module's assets/ folder is published by
+	 * FreePBX at /admin/assets/frogman/ with no login, so exports must never
+	 * live there; they are served only through the token-gated stream link.
+	 */
+	public function exportDir() {
+		$spool = \FreePBX::Config()->get('ASTSPOOLDIR') ?: '/var/spool/asterisk';
+		$dir = rtrim($spool, '/') . '/frogman/exports';
+		if (!is_dir($dir)) {
+			@mkdir($dir, 0750, true);
+			// fwconsole runs as root. Hand the new folders to FreePBX's web
+			// user, or later exports from the GUI, API or MCP could not write.
+			if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+				$user  = \FreePBX::Config()->get('AMPASTERISKWEBUSER') ?: 'asterisk';
+				$group = \FreePBX::Config()->get('AMPASTERISKWEBGROUP') ?: $user;
+				foreach ([dirname($dir), $dir] as $d) {
+					@chown($d, $user);
+					@chgrp($d, $group);
+				}
+			}
+		}
+		return $dir;
+	}
+
 	private function downloadRoots() {
 		return [
-			'export' => [__DIR__ . '/assets/exports'],
+			'export' => [$this->exportDir()],
 			'recording' => ['/var/spool/asterisk/monitor'],
 			'voicemail' => ['/var/spool/asterisk/voicemail'],
 		];
@@ -3883,7 +3908,7 @@ class Frogman extends \FreePBX_Helpers implements \BMO {
 		// Sweep-on-mint: drop rows that expired more than 24h ago so the table
 		// can't grow unboundedly. Cheap, no cron required, runs at most once per
 		// new download. Future enhancement: also delete expired export files
-		// from assets/exports so the disk doesn't accumulate, but that's TTL
+		// from the export directory so the disk doesn't accumulate, but that's TTL
 		// cleanup for issue #20's "exports persist indefinitely" half — handled
 		// at the ExportCsv layer where we know which files are safe to drop.
 		try {
@@ -4077,21 +4102,32 @@ class Frogman extends \FreePBX_Helpers implements \BMO {
 	public function auditIntent($tool, $params, $userId = null, $sessionId = null,
 	                            $chatInput = null, $interpretedAs = null) {
 		$sql = "INSERT INTO oc_audit_log
-		          (tool, params, user_id, session_id, intent,
+		          (tool, params, user_id, session_id, caller, intent,
 		           chat_input, interpreted_as, status, created_at)
-		        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)";
+		        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)";
 		$sth = $this->db->prepare($sql);
 		$sth->execute([
 			$tool,
 			json_encode($this->redactSensitive($params)),
 			$userId,
 			$sessionId,
+			$this->auditCaller(),
 			"Execute {$tool}",
 			$chatInput     !== null ? $this->redactChatInput($chatInput)     : null,
 			$interpretedAs !== null ? $this->redactChatInput($interpretedAs) : null,
 			time(),
 		]);
 		return (int) $this->db->lastInsertId();
+	}
+
+	/**
+	 * Who the audit row belongs to: the authenticated identity (API token
+	 * owner, FreePBX GUI username, or 'localhost'), 'cli' for fwconsole, else
+	 * null. Never derived from session_id, which the caller chooses.
+	 */
+	private function auditCaller() {
+		if (!empty($this->authContext['user'])) return substr((string)$this->authContext['user'], 0, 100);
+		return in_array(PHP_SAPI, ['cli', 'phpdbg'], true) ? 'cli' : null;
 	}
 
 	public function auditOutcome($auditId, $status, $detail = null) {

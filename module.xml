@@ -140,6 +140,7 @@
 			<field name="params" type="text" notnull="false"/>
 			<field name="user_id" type="integer" notnull="false"/>
 			<field name="session_id" type="string" length="64" notnull="false"/>
+			<field name="caller" type="string" length="100" notnull="false"/>
 			<field name="intent" type="text" notnull="false"/>
 			<field name="chat_input" type="text" notnull="false"/>
 			<field name="interpreted_as" type="text" notnull="false"/>

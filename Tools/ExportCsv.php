@@ -65,8 +65,8 @@ class ExportCsv extends AbstractTool {
 		// /command=download endpoint is ever reached. Closes issue #20.
 		$nonce = bin2hex(random_bytes(6));
 		$filename = "frogman-{$type}-" . date('Ymd-His') . "-{$nonce}.csv";
-		$exportDir = __DIR__ . '/../assets/exports';
-		if (!is_dir($exportDir)) mkdir($exportDir, 0755, true);
+		// Outside the web root: see Frogman::exportDir().
+		$exportDir = $this->frogman->exportDir();
 		$filepath = $exportDir . '/' . $filename;
 
 		$fp = fopen($filepath, 'w');

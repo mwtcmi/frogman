@@ -10,7 +10,7 @@ class AuditSearch extends AbstractTool {
 	}
 
 	public function description() {
-		return 'Search the Frogman audit log. Filters: tool, status (pending/success/error), user_id, session_id, limit (default 25, max 100). Returns chat_input (raw user message) and interpreted_as (normalised form) when the call came in via chat; both NULL for HTTP/GraphQL/CLI/MCP invocations.';
+		return 'Search the Frogman audit log. Filters: tool, status (pending/success/error), caller (authenticated user, token owner, localhost or cli), user_id, session_id, limit (default 25, max 100). Returns chat_input (raw user message) and interpreted_as (normalised form) when the call came in via chat; both NULL for HTTP/GraphQL/CLI/MCP invocations.';
 	}
 
 	public function validate($params) {
@@ -53,6 +53,10 @@ class AuditSearch extends AbstractTool {
 			$conditions[] = "user_id = ?";
 			$binds[] = (int) $params['user_id'];
 		}
+		if (!empty($params['caller'])) {
+			$conditions[] = "caller = ?";
+			$binds[] = (string) $params['caller'];
+		}
 		if (!empty($params['session_id'])) {
 			$conditions[] = "session_id = ?";
 			$binds[] = $params['session_id'];
@@ -61,7 +65,7 @@ class AuditSearch extends AbstractTool {
 		$where = !empty($conditions) ? 'WHERE ' . implode(' AND ', $conditions) : '';
 		$limit = isset($params['limit']) ? min((int) $params['limit'], 100) : 25;
 
-		$sql = "SELECT id, tool, params, user_id, session_id, status, intent,
+		$sql = "SELECT id, tool, params, user_id, session_id, caller, status, intent,
 		               chat_input, interpreted_as, created_at, completed_at
 		        FROM oc_audit_log
 		        {$where}
