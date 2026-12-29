@@ -101,6 +101,14 @@ class Frogman extends \FreePBX_Helpers implements \BMO {
 
 		// 2. Valid FreePBX session — username is known, level resolves via oc_permissions / sections.
 		if (!empty($_SESSION['AMP_user'])) {
+			// A session cookie is sent by the browser on cross-site requests
+			// too, so only accept it from the PBX's own pages.
+			// See AbstractTool::crossSiteRefusal() and GHSA-v585-c3vv-x76j.
+			require_once __DIR__ . '/Tools/AbstractTool.php';
+			$refusal = \FreePBX\modules\Frogman\Tools\AbstractTool::crossSiteRefusal($_SERVER);
+			if ($refusal !== null) {
+				throw new \Exception("Request refused ({$refusal}). Use the Frogman page in the FreePBX admin GUI, or an API token.");
+			}
 			$user = $_SESSION['AMP_user']->username ?? 'session';
 			$this->authContext = ['user' => $user, 'level' => null];
 			return $user;
