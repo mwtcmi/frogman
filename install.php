@@ -199,3 +199,33 @@ try {
 	}
 	throw $e;
 }
+
+// oc_audit_log.caller (v2.11.3): the authenticated identity behind each audit
+// row. module.xml declares it for fresh installs; this guard covers upgrades.
+try {
+	$frogmanAuditCols = $frogmanDb->query("SHOW COLUMNS FROM oc_audit_log")->fetchAll(\PDO::FETCH_COLUMN);
+	if (!in_array('caller', $frogmanAuditCols, true)) {
+		$frogmanDb->query("ALTER TABLE oc_audit_log ADD COLUMN caller VARCHAR(100) NULL AFTER session_id");
+	}
+	if (function_exists('out')) {
+		out(_("Frogman: ensured oc_audit_log has caller column."));
+	}
+} catch (\Throwable $e) {
+	if (function_exists('out')) {
+		out(_("Frogman: caller-column migration failed: ") . $e->getMessage());
+	}
+	throw $e;
+}
+
+// v2.11.3: CSV exports moved out of assets/exports, which FreePBX publishes at
+// /admin/assets/frogman/ without a login. Remove any left behind there.
+$frogmanOldExports = __DIR__ . '/assets/exports';
+if (is_dir($frogmanOldExports)) {
+	foreach (glob($frogmanOldExports . '/frogman-*.csv') ?: [] as $frogmanStale) {
+		@unlink($frogmanStale);
+	}
+	@rmdir($frogmanOldExports);
+	if (function_exists('out')) {
+		out(_("Frogman: removed CSV exports from the web-served assets folder."));
+	}
+}

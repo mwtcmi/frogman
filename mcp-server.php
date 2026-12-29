@@ -1,5 +1,7 @@
 #!/usr/bin/env php
 <?php
+// stdio server: refuse to run under a web server.
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 /**
  * Frogman MCP Server
  *
